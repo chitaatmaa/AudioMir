@@ -1,0 +1,345 @@
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QKeySequence, QUndoCommand, QUndoStack
+from PySide6.QtWidgets import (QFileDialog, QLabel, QMainWindow, QMessageBox, QProgressBar,
+                               QSplitter, QVBoxLayout, QWidget)
+
+from ui.dialogs import confirm, show_skipped
+from ui.editor_view import EditorView
+from ui.inspector import Inspector
+from ui.library_view import LibraryView
+from ui.settings_dialog import SettingsDialog
+from ui.sidebar import Sidebar
+from ui.timefmt import fmt_time
+from ui.transport_bar import TransportBar
+
+
+class SetParamsCommand(QUndoCommand):
+
+    def __init__(self, inspector, text, old, new):
+        super().__init__(text)
+        self.inspector, self.old, self.new, self._first = inspector, old, new, True
+
+    def undo(self):
+        self.inspector.set_values(*self.old)
+
+    def redo(self):
+        # при первом push значения уже выставлены пользователем
+        if self._first:
+            self._first = False
+            return
+        self.inspector.set_values(*self.new)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, services):
+        super().__init__()
+        self.lib, self.playback, self.editor = services.library, services.playback, services.editor
+        self._editor_track = None
+        self._preview_on = False
+        self.undo_stack = QUndoStack(self)
+
+        self.setWindowTitle("АудиоМир")
+        self.setMinimumSize(1024, 600)
+        self.resize(1360, 820)
+
+        self._build_ui()
+        self._build_actions()
+        self._build_status()
+        self._connect()
+        self._refresh_actions()
+        self.transport.set_volume(80)
+
+    def _build_ui(self):
+        self.sidebar = Sidebar(self.lib)
+        self.library_view = LibraryView(self.lib)
+        self.editor_view = EditorView()
+        self.inspector = Inspector()
+        self.transport = TransportBar()
+
+        center = QSplitter(Qt.Vertical)
+        center.addWidget(self.library_view)
+        center.addWidget(self.editor_view)
+        center.setChildrenCollapsible(False)
+        center.setHandleWidth(5)
+        center.setSizes([250, 400])
+
+        main = QSplitter(Qt.Horizontal)
+        main.addWidget(self.sidebar)
+        main.addWidget(center)
+        main.addWidget(self.inspector)
+        main.setChildrenCollapsible(False)
+        main.setHandleWidth(5)
+        self.sidebar.setMinimumWidth(190)
+        self.sidebar.setMaximumWidth(400)
+        self.inspector.setMinimumWidth(260)
+        self.inspector.setMaximumWidth(380)
+        main.setSizes([220, 820, 290])
+        main.setStretchFactor(1, 1)
+
+        root = QWidget()
+        column = QVBoxLayout(root)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(main, 1)
+        column.addWidget(self.transport)
+        self.setCentralWidget(root)
+
+    def _action(self, text, slot, shortcut=None, checkable=False):
+        action = QAction(text, self)
+        if shortcut:
+            action.setShortcut(QKeySequence(shortcut))
+        action.setCheckable(checkable)
+        if checkable:
+            action.toggled.connect(slot)
+        else:
+            action.triggered.connect(lambda checked=False: slot())
+        return action
+
+    def _build_actions(self):
+        bar = self.menuBar()
+        a = self._action
+
+        file_menu = bar.addMenu("Файл")
+        file_menu.addAction(a("Добавить папку…", self.sidebar.add_folder, "Ctrl+O"))
+        file_menu.addAction(a("Добавить файл…", self.sidebar.add_file, "Ctrl+Shift+O"))
+        file_menu.addSeparator()
+        self.act_save = a("Сохранить как…", lambda: self.save(False), "Ctrl+S")
+        self.act_save_part = a("Сохранить фрагмент как…", lambda: self.save(True), "Ctrl+Shift+S")
+        file_menu.addAction(self.act_save)
+        file_menu.addAction(self.act_save_part)
+        file_menu.addSeparator()
+        file_menu.addAction(a("Настройки…", self._open_settings, "Ctrl+,"))
+        file_menu.addSeparator()
+        file_menu.addAction(a("Выход", self.close, "Ctrl+Q"))
+
+        edit_menu = bar.addMenu("Правка")
+        self.act_undo = self.undo_stack.createUndoAction(self, "Отменить")
+        self.act_undo.setShortcut(QKeySequence.Undo)
+        self.act_redo = self.undo_stack.createRedoAction(self, "Повторить")
+        self.act_redo.setShortcut(QKeySequence("Ctrl+Y"))
+        edit_menu.addAction(self.act_undo)
+        edit_menu.addAction(self.act_redo)
+        edit_menu.addSeparator()
+        self.act_select_all = a("Выделить всю запись", self.editor_view.select_all, "Ctrl+Shift+A")
+        self.act_clear_sel = a("Снять выделение", self.editor_view.clear_selection, "Esc")
+        edit_menu.addAction(self.act_select_all)
+        edit_menu.addAction(self.act_clear_sel)
+
+        play_menu = bar.addMenu("Воспроизведение")
+        play_menu.addAction(a("Пуск / Пауза", self._toggle_play, "Space"))
+        play_menu.addAction(a("Предыдущая запись", self.playback.previous, "Ctrl+Left"))
+        play_menu.addAction(a("Следующая запись", self.playback.next, "Ctrl+Right"))
+        play_menu.addSeparator()
+        play_menu.addAction(a("Назад на 5 секунд", lambda: self._seek_relative(-5000), "Left"))
+        play_menu.addAction(a("Вперёд на 5 секунд", lambda: self._seek_relative(5000), "Right"))
+        play_menu.addSeparator()
+        play_menu.addAction(a("Режим повтора", self.transport.cycle_repeat, "Ctrl+R"))
+        play_menu.addAction(a("Перемешать", self.transport.toggle_shuffle, "Ctrl+H"))
+
+        help_menu = bar.addMenu("Справка")
+        help_menu.addAction(a("О программе", self._about))
+
+    def _build_status(self):
+        sb = self.statusBar()
+        sb.setSizeGripEnabled(False)
+        self.progress = QProgressBar()
+        self.progress.setFixedWidth(160)
+        self.progress.setTextVisible(False)
+        self.progress.hide()
+        self.sel_label = QLabel("Выделения нет")
+        self.format_label = QLabel("")
+        sb.addWidget(self.progress)
+        sb.addPermanentWidget(self.sel_label)
+        sb.addPermanentWidget(self.format_label)
+        sb.showMessage("Готово")
+
+    def _connect(self):
+        lib, pb, ed = self.lib, self.playback, self.editor
+        self.sidebar.scope_changed.connect(self.library_view.set_scope)
+        self.sidebar.settings_requested.connect(self._open_settings)
+        self.library_view.play_requested.connect(self._play_from_list)
+        self.library_view.open_requested.connect(self._open_explicit)
+
+        pb.track_changed.connect(self._on_track_changed)
+        pb.state_changed.connect(self.transport.set_playing)
+        pb.position_changed.connect(self._on_position)
+
+        t = self.transport
+        t.play_clicked.connect(self._toggle_play)
+        t.prev_clicked.connect(pb.previous)
+        t.next_clicked.connect(pb.next)
+        t.seek_relative.connect(self._seek_relative)
+        t.seek_absolute.connect(pb.seek)
+        t.volume_changed.connect(pb.set_volume)
+        t.repeat_changed.connect(pb.set_repeat)
+        t.shuffle_toggled.connect(pb.set_shuffle)
+
+        self.editor_view.seek_requested.connect(self._seek_from_waveform)
+        self.editor_view.selection_changed.connect(self._on_selection)
+        ed.waveform_ready.connect(self._on_waveform)
+        ed.waveform_failed.connect(lambda _id, msg: self._show_error(msg))
+        ed.save_progress.connect(lambda v: self._show_progress("Сохранение…", v, 100))
+        ed.save_finished.connect(self._on_saved)
+        ed.save_failed.connect(self._show_error)
+
+        ins = self.inspector
+        ins.edit_committed.connect(lambda text, old, new: self.undo_stack.push(SetParamsCommand(ins, text, old, new)))
+        ins.params_changed.connect(self._apply_preview)
+        ins.preview_toggled.connect(self._on_preview_toggled)
+        ins.save_requested.connect(self.save)
+
+        lib.scan_started.connect(lambda: self._show_progress("Сканирование папок…", 0, 100))
+        lib.scan_progress.connect(lambda d, n: self._show_progress("Сканирование папок…", d, n))
+        lib.scan_finished.connect(self._on_scan_finished)
+        for service in (lib, pb, ed):
+            service.error.connect(self._show_error)
+
+    def _toggle_play(self):
+        if self.playback.current_track() is None:
+            tracks = self.library_view.visible_tracks()
+            if tracks:
+                self._play_from_list(tracks, 0)
+        else:
+            self.playback.toggle()
+
+    def _seek_relative(self, delta_ms):
+        self.playback.seek(self.playback.position() + delta_ms)
+
+    def _play_from_list(self, tracks, index):
+        if not self._open_in_editor(tracks[index], explicit=True):
+            return
+        self.playback.play_queue(tracks, index)
+
+    def _open_explicit(self, track):
+        self._open_in_editor(track, explicit=True)
+
+    def _on_track_changed(self, track):
+        self.transport.set_track(track)
+        self.library_view.set_playing(track.id if track else None)
+        # редактор идёт за плеером, пока нет несохранённых правок
+        if track and not self.inspector.is_dirty():
+            self._open_in_editor(track, explicit=False)
+
+    def _on_position(self, ms):
+        self.transport.set_position(ms)
+        cur = self.playback.current_track()
+        if cur and self._editor_track and cur.id == self._editor_track.id:
+            self.editor_view.set_position(ms / 1000)
+
+    def _seek_from_waveform(self, sec):
+        track = self._editor_track
+        if not track:
+            return
+        cur = self.playback.current_track()
+        # курсор поставили в записи, которая сейчас не играет
+        if cur is None or cur.id != track.id:
+            self.playback.play_queue([track], 0)
+            self.playback.pause()
+        self.playback.seek(int(sec * 1000))
+
+    def _open_in_editor(self, track, explicit):
+        if self._editor_track and self._editor_track.id == track.id:
+            return True
+        # спрашиваем только когда запись открыл сам пользователь
+        if explicit and self.inspector.is_dirty():
+            if not confirm(self, "Есть несохранённые изменения",
+                           "Если открыть другую запись, настройки тональности и скорости будут потеряны.",
+                           "Открыть без сохранения"):
+                return False
+        self._editor_track = track
+        self.undo_stack.clear()
+        self.inspector.reset_for_new_track()
+        self.editor_view.show_track(track)
+        self.editor.load_waveform(track.id)
+        stereo = "моно" if track.channels == 1 else "стерео"
+        self.format_label.setText(f"{track.format} · {track.sample_rate / 1000:g} кГц · {stereo} · "
+                                  f"{fmt_time(track.duration)}".replace(".", ","))
+        self._on_selection(None)
+        return True
+
+    def _on_waveform(self, track_id, peaks, duration):
+        if self._editor_track and track_id == self._editor_track.id:
+            self.editor_view.set_peaks(peaks, duration)
+
+    def _on_selection(self, sel):
+        self.inspector.set_selection(sel)
+        if sel:
+            self.sel_label.setText(f"Выделение: {fmt_time(sel[0], 1)} – {fmt_time(sel[1], 1)} "
+                                   f"({(sel[1] - sel[0]):.1f} с)".replace(".", ","))
+        else:
+            self.sel_label.setText("Выделения нет")
+        self._refresh_actions()
+
+    def _refresh_actions(self):
+        has_track = self._editor_track is not None
+        has_sel = self.editor_view.selection() is not None
+        self.act_save.setEnabled(has_track)
+        self.act_save_part.setEnabled(has_track and has_sel)
+        self.act_select_all.setEnabled(has_track)
+        self.act_clear_sel.setEnabled(has_track and has_sel)
+
+    def _on_preview_toggled(self, on):
+        self._preview_on = on
+        self.act_preview.blockSignals(True)
+        self.act_preview.setChecked(on)
+        self.act_preview.blockSignals(False)
+        if on and self._editor_track:
+            cur = self.playback.current_track()
+            if cur is None or cur.id != self._editor_track.id:
+                self.playback.play_queue([self._editor_track], 0)
+            elif not self.playback.is_playing():
+                self.playback.play()
+        self._apply_preview()
+
+    def _apply_preview(self):
+        self.playback.set_preview(self.inspector.params() if self._preview_on else None)
+
+    def save(self, fragment_only=False):
+        track = self._editor_track
+        if not track:
+            return
+        params = self.inspector.params()
+        if fragment_only and params.selection is None:
+            return
+        suggested = self.editor.suggest_save_path(track.id, fragment_only)
+        path, _ = QFileDialog.getSaveFileName(self, "Сохранить как", suggested,
+                                              f"{track.format} (*.{track.format.lower()})")
+        if path:
+            self.editor.save(track.id, params, path, fragment_only)
+
+    def _on_saved(self, path):
+        self.progress.hide()
+        self.statusBar().showMessage(f"Сохранено: {path}", 8000)
+        self.inspector.mark_saved()
+        self.undo_stack.setClean()
+
+    def _show_progress(self, text, value, total):
+        self.progress.setRange(0, total)
+        self.progress.setValue(value)
+        self.progress.show()
+        self.statusBar().showMessage(text)
+
+    def _on_scan_finished(self, skipped):
+        self.progress.hide()
+        self.statusBar().showMessage("Библиотека обновлена", 5000)
+        if skipped:
+            show_skipped(self, skipped)
+
+    def _show_error(self, text):
+        self.progress.hide()
+        QMessageBox.warning(self, "АудиоМир", text)
+
+    def _open_settings(self):
+        SettingsDialog(self).exec()
+
+    def _about(self):
+        QMessageBox.about(self, "О программе", "<b>АудиоМир</b><br>Версия 1.0<br>"
+                          "Редактирование и библиотека аудиозаписей.")
+
+    def closeEvent(self, event):
+        if self.inspector.is_dirty() and not confirm(
+                self, "Есть несохранённые изменения", "Закрыть программу без сохранения?",
+                "Закрыть без сохранения"):
+            event.ignore()
+            return
+        event.accept()
