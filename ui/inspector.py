@@ -157,6 +157,12 @@ class Inspector(Pane):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(14)
 
+        self.preview_btn = QPushButton("▶  Прослушать результат")
+        self.preview_btn.setCheckable(True)
+        self.preview_btn.setCursor(Qt.PointingHandCursor)
+        self.preview_btn.toggled.connect(self.preview_toggled)
+        # column.addWidget(self.preview_btn)
+
         self.target = QLabel()
         self.target.setProperty("role", "muted")
         self.target.setWordWrap(True)
