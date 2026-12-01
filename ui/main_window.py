@@ -7,7 +7,7 @@ from ui.dialogs import confirm, show_skipped
 from ui.editor_view import EditorView
 from ui.inspector import Inspector
 from ui.library_view import LibraryView
-from ui.settings_dialog import SettingsDialog
+from ui.settings_dialog import SECTIONS, SettingsDialog
 from ui.sidebar import Sidebar
 from ui.timefmt import fmt_time
 from ui.transport_bar import TransportBar
@@ -70,7 +70,6 @@ class MainWindow(QMainWindow):
         main.setChildrenCollapsible(False)
         main.setHandleWidth(5)
         self.sidebar.setMinimumWidth(190)
-        self.sidebar.setMaximumWidth(400)
         self.inspector.setMinimumWidth(260)
         self.inspector.setMaximumWidth(380)
         main.setSizes([220, 820, 290])
@@ -108,8 +107,6 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.act_save)
         file_menu.addAction(self.act_save_part)
         file_menu.addSeparator()
-        file_menu.addAction(a("Настройки…", self._open_settings, "Ctrl+,"))
-        file_menu.addSeparator()
         file_menu.addAction(a("Выход", self.close, "Ctrl+Q"))
 
         edit_menu = bar.addMenu("Правка")
@@ -133,8 +130,14 @@ class MainWindow(QMainWindow):
         play_menu.addAction(a("Назад на 5 секунд", lambda: self._seek_relative(-5000), "Left"))
         play_menu.addAction(a("Вперёд на 5 секунд", lambda: self._seek_relative(5000), "Right"))
         play_menu.addSeparator()
+        self.act_preview = a("Прослушать результат", self._on_preview_toggled, "Ctrl+P", checkable=True)
+        play_menu.addAction(self.act_preview)
         play_menu.addAction(a("Режим повтора", self.transport.cycle_repeat, "Ctrl+R"))
         play_menu.addAction(a("Перемешать", self.transport.toggle_shuffle, "Ctrl+H"))
+
+        settings_menu = bar.addMenu("Настройки")
+        for index, name in enumerate(SECTIONS):
+            settings_menu.addAction(a(name, lambda i=index: self._open_settings(i)))
 
         help_menu = bar.addMenu("Справка")
         help_menu.addAction(a("О программе", self._about))
@@ -156,7 +159,6 @@ class MainWindow(QMainWindow):
     def _connect(self):
         lib, pb, ed = self.lib, self.playback, self.editor
         self.sidebar.scope_changed.connect(self.library_view.set_scope)
-        self.sidebar.settings_requested.connect(self._open_settings)
         self.library_view.play_requested.connect(self._play_from_list)
         self.library_view.open_requested.connect(self._open_explicit)
 
@@ -185,8 +187,6 @@ class MainWindow(QMainWindow):
         ins = self.inspector
         ins.edit_committed.connect(lambda text, old, new: self.undo_stack.push(SetParamsCommand(ins, text, old, new)))
         ins.params_changed.connect(self._apply_preview)
-        ins.preview_toggled.connect(self._on_preview_toggled)
-        ins.save_requested.connect(self.save)
 
         lib.scan_started.connect(lambda: self._show_progress("Сканирование папок…", 0, 100))
         lib.scan_progress.connect(lambda d, n: self._show_progress("Сканирование папок…", d, n))
@@ -249,6 +249,7 @@ class MainWindow(QMainWindow):
         self._editor_track = track
         self.undo_stack.clear()
         self.inspector.reset_for_new_track()
+        self.act_preview.setChecked(False)
         self.editor_view.show_track(track)
         self.editor.load_waveform(track.id)
         stereo = "моно" if track.channels == 1 else "стерео"
@@ -280,9 +281,6 @@ class MainWindow(QMainWindow):
 
     def _on_preview_toggled(self, on):
         self._preview_on = on
-        self.act_preview.blockSignals(True)
-        self.act_preview.setChecked(on)
-        self.act_preview.blockSignals(False)
         if on and self._editor_track:
             cur = self.playback.current_track()
             if cur is None or cur.id != self._editor_track.id:
@@ -329,8 +327,8 @@ class MainWindow(QMainWindow):
         self.progress.hide()
         QMessageBox.warning(self, "АудиоМир", text)
 
-    def _open_settings(self):
-        SettingsDialog(self).exec()
+    def _open_settings(self, section=0):
+        SettingsDialog(self, section).exec()
 
     def _about(self):
         QMessageBox.about(self, "О программе", "<b>АудиоМир</b><br>Версия 1.0<br>"

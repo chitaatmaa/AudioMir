@@ -35,6 +35,7 @@ class EditorView(Pane):
             button.clicked.connect(slot)
             head.addWidget(button)
         column.addLayout(head)
+        column.addSpacing(16)
         column.addWidget(self.wave, 1)
 
         row = QHBoxLayout()

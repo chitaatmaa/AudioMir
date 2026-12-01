@@ -51,8 +51,6 @@ QPushButton[accent="true"] { background: #2DD4BF; border-color: #2DD4BF; color: 
 QPushButton[accent="true"]:hover { background: #5EEAD4; }
 QPushButton[accent="true"]:disabled { background: #22262B; border-color: #2E343B; color: #5B6570; }
 QPushButton:checked { background: rgba(45, 212, 191, 38); border-color: #2DD4BF; color: #5EEAD4; }
-QPushButton[ghost="true"] { background: transparent; border: 1px solid transparent; color: #9AA3AD; text-align: left; padding: 5px 8px; }
-QPushButton[ghost="true"]:hover { background: #1F2328; color: #E6E8EB; }
 QPushButton[tab="true"] { padding: 4px; font-size: 12px; }
 QPushButton[tab="true"]:checked { background: #2DD4BF; border-color: #2DD4BF; color: #0B1F1C; font-weight: 600; }
 QPushButton::menu-indicator { image: none; }

@@ -9,7 +9,7 @@ SECTIONS = ["Общие", "Библиотека", "Воспроизведени�
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, section=0):
         super().__init__(parent)
         self.setWindowTitle("Настройки")
         self.setFixedSize(760, 460)
@@ -22,7 +22,7 @@ class SettingsDialog(QDialog):
         self.nav.setObjectName("settingsNav")
         self.nav.setFixedWidth(210)
         self.nav.addItems(SECTIONS)
-        self.nav.setCurrentRow(0)
+        self.nav.setCurrentRow(section)
         root.addWidget(self.nav)
 
         body = QWidget()
@@ -31,7 +31,7 @@ class SettingsDialog(QDialog):
         col.setSpacing(12)
 
         head = QHBoxLayout()
-        self.title = QLabel(SECTIONS[0])
+        self.title = QLabel(SECTIONS[section])
         self.title.setObjectName("pageTitle")
         close = tool_button(text="×", tooltip="Закрыть")
         close.clicked.connect(self.reject)

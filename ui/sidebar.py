@@ -1,7 +1,7 @@
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QInputDialog, QMenu,
-                               QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from ui.dialogs import confirm
 from ui.icons import icon
@@ -12,7 +12,6 @@ ALL = ("all", None)
 
 class Sidebar(Pane):
     scope_changed = Signal(str, object)
-    settings_requested = Signal()
 
     def __init__(self, library):
         super().__init__(dark=True)
@@ -22,18 +21,6 @@ class Sidebar(Pane):
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
-
-        top = QWidget()
-        top_row = QHBoxLayout(top)
-        top_row.setContentsMargins(10, 8, 10, 0)
-        settings = QPushButton("  Настройки")
-        settings.setIcon(icon("gear"))
-        settings.setProperty("ghost", True)
-        settings.setCursor(Qt.PointingHandCursor)
-        settings.clicked.connect(lambda: self.settings_requested.emit())
-        top_row.addWidget(settings)
-        top_row.addStretch(1)
-        column.addWidget(top)
 
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)

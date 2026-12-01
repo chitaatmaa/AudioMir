@@ -78,11 +78,15 @@ class ParamRow(QWidget):
             self.committed.emit(old, value)
 
 
+class TabScroll(QScrollArea):
+    def wheelEvent(self, event):
+        bar = self.horizontalScrollBar()
+        bar.setValue(bar.value() - event.angleDelta().y())
+
+
 class Inspector(Pane):
     edit_committed = Signal(str, object, object)  # что поменяли, (полутоны, скорость %) до и после
     params_changed = Signal()
-    preview_toggled = Signal(bool)
-    save_requested = Signal(bool)  # True если только выделенный фрагмент
 
     def __init__(self):
         super().__init__()
@@ -112,11 +116,6 @@ class Inspector(Pane):
         self.tone_page.setEnabled(False)
 
     def _build_tabs(self):
-        holder = QWidget()
-        row = QHBoxLayout(holder)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(6)
-
         inner = QWidget()
         tabs = QHBoxLayout(inner)
         tabs.setContentsMargins(0, 0, 0, 0)
@@ -133,7 +132,7 @@ class Inspector(Pane):
             tabs.addWidget(button)
         self.tab_group.idClicked.connect(self._on_tab)
 
-        self.tabs_scroll = QScrollArea()
+        self.tabs_scroll = TabScroll()
         self.tabs_scroll.setWidget(inner)
         self.tabs_scroll.setWidgetResizable(True)
         self.tabs_scroll.setFixedHeight(58)
@@ -141,27 +140,38 @@ class Inspector(Pane):
         self.tabs_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.tabs_scroll.viewport().setAutoFillBackground(False)
 
-        # more = tool_button("chev", tooltip="Другие режимы")
-        # more.clicked.connect(self._scroll_tabs)
+        self.tab_left = tool_button("chev_left", tooltip="Влево")
+        self.tab_right = tool_button("chev", tooltip="Вправо")
+        self.tab_left.clicked.connect(lambda: self._scroll_tabs(-190))
+        self.tab_right.clicked.connect(lambda: self._scroll_tabs(190))
+        bar = self.tabs_scroll.horizontalScrollBar()
+        bar.valueChanged.connect(lambda _v: self._update_arrows())
+        bar.rangeChanged.connect(lambda _a, _b: self._update_arrows())
+
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        row.addWidget(self.tab_left)
         row.addWidget(self.tabs_scroll, 1)
-        # row.addWidget(more)
+        row.addWidget(self.tab_right)
+        self._update_arrows()
         return holder
 
-    def _scroll_tabs(self):
+    def _scroll_tabs(self, delta):
         bar = self.tabs_scroll.horizontalScrollBar()
-        bar.setValue(bar.value() + 190)
+        bar.setValue(bar.value() + delta)
+
+    def _update_arrows(self):
+        bar = self.tabs_scroll.horizontalScrollBar()
+        self.tab_left.setEnabled(bar.value() > bar.minimum())
+        self.tab_right.setEnabled(bar.value() < bar.maximum())
 
     def _build_tone_page(self):
         page = QWidget()
         column = QVBoxLayout(page)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(14)
-
-        self.preview_btn = QPushButton("▶  Прослушать результат")
-        self.preview_btn.setCheckable(True)
-        self.preview_btn.setCursor(Qt.PointingHandCursor)
-        self.preview_btn.toggled.connect(self.preview_toggled)
-        # column.addWidget(self.preview_btn)
 
         self.target = QLabel()
         self.target.setProperty("role", "muted")
@@ -190,16 +200,6 @@ class Inspector(Pane):
         column.addWidget(self.reset_btn, alignment=Qt.AlignRight)
 
         column.addStretch(1)
-
-        self.save_btn = QPushButton("Сохранить как…")
-        self.save_btn.setProperty("accent", True)
-        self.save_part_btn = QPushButton("Сохранить фрагмент как…")
-        for b in (self.save_btn, self.save_part_btn):
-            b.setCursor(Qt.PointingHandCursor)
-        self.save_btn.clicked.connect(lambda: self.save_requested.emit(False))
-        self.save_part_btn.clicked.connect(lambda: self.save_requested.emit(True))
-        column.addWidget(self.save_btn)
-        column.addWidget(self.save_part_btn)
         return page
 
     def _build_stub_page(self):
@@ -237,7 +237,6 @@ class Inspector(Pane):
             self.target.setText(f"Применяется к выделенному фрагменту {fmt_time(sel[0], 1)} – {fmt_time(sel[1], 1)}")
         else:
             self.target.setText("Применяется ко всей записи. Выделите фрагмент на волне, чтобы изменить только его.")
-        self.save_part_btn.setEnabled(sel is not None)
         self.params_changed.emit()
 
     def set_values(self, semitones, speed_pct):
@@ -255,16 +254,12 @@ class Inspector(Pane):
     def reset_for_new_track(self):
         self.set_values(0, 100)
         self._baseline = (0, 100)
-        self.set_preview_checked(False)
         self.tone_page.setEnabled(True)
         self._refresh()
 
     def mark_saved(self):
         self._baseline = (self.pitch.value(), self.speed.value())
         self._refresh()
-
-    def set_preview_checked(self, on):
-        self.preview_btn.setChecked(on)
 
     def _on_live(self, _value):
         self._refresh()
