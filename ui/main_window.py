@@ -1,3 +1,5 @@
+import time
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QKeySequence, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (QFileDialog, QLabel, QMainWindow, QMessageBox, QProgressBar,
@@ -36,6 +38,8 @@ class MainWindow(QMainWindow):
         self.lib, self.playback, self.editor = services.library, services.playback, services.editor
         self._editor_track = None
         self._preview_on = False
+        self._showing_error = False
+        self._suppress_error_until = 0.0
         self.undo_stack = QUndoStack(self)
 
         self.setWindowTitle("АудиоМир")
@@ -161,6 +165,8 @@ class MainWindow(QMainWindow):
         self.sidebar.scope_changed.connect(self.library_view.set_scope)
         self.library_view.play_requested.connect(self._play_from_list)
         self.library_view.open_requested.connect(self._open_explicit)
+        self.editor_view.selection_changed.connect(self._on_selection)
+        self.editor_view.selection_committed.connect(self._on_selection_committed)
 
         pb.track_changed.connect(self._on_track_changed)
         pb.state_changed.connect(self.transport.set_playing)
@@ -177,9 +183,8 @@ class MainWindow(QMainWindow):
         t.shuffle_toggled.connect(pb.set_shuffle)
 
         self.editor_view.seek_requested.connect(self._seek_from_waveform)
-        self.editor_view.selection_changed.connect(self._on_selection)
         ed.waveform_ready.connect(self._on_waveform)
-        ed.waveform_failed.connect(lambda _id, msg: self._show_error(msg))
+        ed.waveform_failed.connect(self._on_waveform_failed)
         ed.save_progress.connect(lambda v: self._show_progress("Сохранение…", v, 100))
         ed.save_finished.connect(self._on_saved)
         ed.save_failed.connect(self._show_error)
@@ -202,13 +207,46 @@ class MainWindow(QMainWindow):
         else:
             self.playback.toggle()
 
+    def _active_bounds(self):
+            cur = self.playback.current_track()
+            if cur and self._editor_track and cur.id == self._editor_track.id:
+                return self.editor_view.selection()
+            return None
+
+    def _on_selection_committed(self, sel):
+        if self._active_bounds() is not None or (
+            self.playback.current_track() and self._editor_track
+            and self.playback.current_track().id == self._editor_track.id
+        ):
+            self.playback.set_bounds(sel)
+
     def _seek_relative(self, delta_ms):
-        self.playback.seek(self.playback.position() + delta_ms)
+        cur_track = self.playback.current_track()
+        if not cur_track:
+            return
+        pos = self.playback.position()
+        bounds = self._active_bounds()
+        if bounds is not None:
+            left_ms = max(0, int(round(bounds[0] * 1000)))
+            right_ms = max(left_ms + 50, int(round(bounds[1] * 1000)))
+        else:
+            left_ms = 0
+            right_ms = int(round(cur_track.duration * 1000))
+
+        target = pos + delta_ms
+        # При достижении левой или правой границы начинаем с начала отрезка (или трека)
+        if delta_ms < 0 and target <= left_ms:
+            target = left_ms
+        elif delta_ms > 0 and right_ms > left_ms and target >= right_ms:
+            target = left_ms
+        self.playback.seek(target)
 
     def _play_from_list(self, tracks, index):
         if not self._open_in_editor(tracks[index], explicit=True):
             return
         self.playback.play_queue(tracks, index)
+        self.playback.set_bounds(self.editor_view.selection())
+
 
     def _open_explicit(self, track):
         self._open_in_editor(track, explicit=True)
@@ -231,11 +269,12 @@ class MainWindow(QMainWindow):
         if not track:
             return
         cur = self.playback.current_track()
-        # курсор поставили в записи, которая сейчас не играет
+        target_ms = int(sec * 1000)
+        # курсор поставили в записи, которая сейчас не играет — загружаем сразу на паузе
         if cur is None or cur.id != track.id:
-            self.playback.play_queue([track], 0)
-            self.playback.pause()
-        self.playback.seek(int(sec * 1000))
+            self.playback.play_queue([track], 0, autoplay=False)
+            self.playback.set_bounds(self.editor_view.selection())
+        self.playback.seek(target_ms)
 
     def _open_in_editor(self, track, explicit):
         if self._editor_track and self._editor_track.id == track.id:
@@ -285,6 +324,7 @@ class MainWindow(QMainWindow):
             cur = self.playback.current_track()
             if cur is None or cur.id != self._editor_track.id:
                 self.playback.play_queue([self._editor_track], 0)
+                self.playback.set_bounds(self.editor_view.selection())
             elif not self.playback.is_playing():
                 self.playback.play()
         self._apply_preview()
@@ -300,8 +340,8 @@ class MainWindow(QMainWindow):
         if fragment_only and params.selection is None:
             return
         suggested = self.editor.suggest_save_path(track.id, fragment_only)
-        path, _ = QFileDialog.getSaveFileName(self, "Сохранить как", suggested,
-                                              f"{track.format} (*.{track.format.lower()})")
+        filt = "MP3 (*.mp3);;WAV (*.wav)" if suggested.lower().endswith(".mp3") else "WAV (*.wav);;MP3 (*.mp3)"
+        path, _ = QFileDialog.getSaveFileName(self, "Сохранить как", suggested, filt)
         if path:
             self.editor.save(track.id, params, path, fragment_only)
 
@@ -323,9 +363,22 @@ class MainWindow(QMainWindow):
         if skipped:
             show_skipped(self, skipped)
 
+    def _on_waveform_failed(self, track_id, msg):
+        if self._editor_track and track_id == self._editor_track.id:
+            self.editor_view.wave.clear()
+        self._show_error(msg)
+
     def _show_error(self, text):
         self.progress.hide()
-        QMessageBox.warning(self, "АудиоМир", text)
+        now = time.monotonic()
+        if self._showing_error or now < self._suppress_error_until:
+            return
+        self._showing_error = True
+        try:
+            QMessageBox.warning(self, "АудиоМир", text)
+        finally:
+            self._showing_error = False
+            self._suppress_error_until = time.monotonic() + 0.3
 
     def _open_settings(self, section=0):
         SettingsDialog(self, section).exec()

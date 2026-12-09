@@ -66,7 +66,7 @@ class PlaybackService(QObject):
     error = Signal(str)
 
     # очередь в том порядке, в котором список на экране
-    def play_queue(self, tracks: list, index: int) -> None:
+    def play_queue(self, tracks: list, index: int, autoplay: bool = True) -> None:
         _abstract()
 
     def play(self) -> None: _abstract()
@@ -88,6 +88,8 @@ class PlaybackService(QObject):
     # играть обработанный звук без записи файла; None - вернуться к оригиналу
     def set_preview(self, params: EditParams | None) -> None:
         _abstract()
+    def set_bounds(self, selection: tuple | None) -> None:
+        pass
 
     def current_track(self) -> Track | None: _abstract()
     def position(self) -> int: _abstract()

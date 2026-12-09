@@ -9,6 +9,9 @@ from ui.widgets import Pane, tool_button
 class EditorView(Pane):
     seek_requested = Signal(float)
     selection_changed = Signal(object)
+    seek_requested = Signal(float)
+    selection_changed = Signal(object)
+    selection_committed = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -62,6 +65,7 @@ class EditorView(Pane):
 
         self.wave.seek_requested.connect(self.seek_requested)
         self.wave.selection_changed.connect(self._on_wave_selection)
+        self.wave.selection_committed.connect(self.selection_committed)
         self.start_edit.editingFinished.connect(self._apply_fields)
         self.end_edit.editingFinished.connect(self._apply_fields)
 
@@ -103,9 +107,10 @@ class EditorView(Pane):
             self._set_selection(None)
 
     def _set_selection(self, sel):
-        self.wave.set_selection(sel)
-        self._fill_fields(sel)
-        self.selection_changed.emit(sel)
+            self.wave.set_selection(sel)
+            self._fill_fields(sel)
+            self.selection_changed.emit(sel)
+            self.selection_committed.emit(sel)
 
     def _on_wave_selection(self, sel):
         self._fill_fields(sel)

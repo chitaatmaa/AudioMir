@@ -22,6 +22,9 @@ SEL_FILL, MID_LINE = QColor(45, 212, 191, 38), QColor("#262C33")
 class Waveform(QWidget):
     seek_requested = Signal(float)
     selection_changed = Signal(object)
+    seek_requested = Signal(float)
+    selection_changed = Signal(object)
+    selection_committed = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -250,14 +253,17 @@ class Waveform(QWidget):
                     self.update()
 
     def mouseReleaseEvent(self, e):
-        # клик без движения: снимаем выделение и перематываем
-        if self._mode == "click":
-            if self.sel is not None:
-                self.sel = None
-                self.selection_changed.emit(None)
-            self.seek_requested.emit(self._press_t)
-            self.update()
-        self._mode = None
+            # клик без движения: снимаем выделение и перематываем
+            if self._mode == "click":
+                if self.sel is not None:
+                    self.sel = None
+                    self.selection_changed.emit(None)
+                    self.selection_committed.emit(None)
+                self.seek_requested.emit(self._press_t)
+                self.update()
+            elif self._mode == "select" or isinstance(self._mode, tuple):
+                self.selection_committed.emit(self.sel)
+            self._mode = None
 
     def wheelEvent(self, e):
         if not self.duration:
