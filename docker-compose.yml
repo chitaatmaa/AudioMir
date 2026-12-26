@@ -1,11 +1,4 @@
 services:
-  audiomir-test:
-    build: .
-    container_name: audiomir-test
-    command: pytest -v tests
-    volumes:
-      - .:/app
-
   audiomir-app:
     build: .
     container_name: audiomir-app

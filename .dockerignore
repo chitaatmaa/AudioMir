@@ -7,7 +7,6 @@ __pycache__/
 docs/
 documents/
 cache/
-tests/
 data/
 .ruff_cache/
 .pytest_cache/

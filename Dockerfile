@@ -4,7 +4,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     QT_QPA_PLATFORM=offscreen
 
-# Системные библиотеки для PySide6 (offscreen + xcb GUI), QtMultimedia и ffmpeg
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libegl1 \
@@ -29,8 +28,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt pytest ruff
+RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-CMD ["pytest", "-v", "tests"]
+CMD ["python", "main.py"]
