@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import (QCoreApplication, QIODevice, QMetaObject, QObject,
                             QThread, QTimer, QUrl, Qt, Signal, Slot)
-from PySide6.QtMultimedia import (QAudioDevice, QAudioFormat, QAudioOutput,
+from PySide6.QtMultimedia import (QAudio, QAudioDevice, QAudioFormat, QAudioOutput,
                                   QAudioSink, QMediaDevices, QMediaPlayer)
 
 from core.api import PlaybackService
