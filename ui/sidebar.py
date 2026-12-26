@@ -13,9 +13,10 @@ ALL = ("all", None)
 class Sidebar(Pane):
     scope_changed = Signal(str, object)
 
-    def __init__(self, library):
+    def __init__(self, library, settings=None):
         super().__init__(dark=True)
         self.library = library
+        self.settings = settings
         self._current = ALL
 
         column = QVBoxLayout(self)
@@ -32,7 +33,6 @@ class Sidebar(Pane):
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._context_menu)
         self.tree.currentItemChanged.connect(self._on_current)
-        # разделы не сворачиваем
         self.tree.itemCollapsed.connect(lambda item: item.setExpanded(True))
         column.addWidget(self.tree, 1)
 
@@ -103,7 +103,6 @@ class Sidebar(Pane):
         self.tree.blockSignals(False)
 
         new_key = target.data(0, Qt.UserRole)
-        # выбранное пропало (удалили плейлист или папку), вернулись на все записи
         if new_key != keep:
             self._current = new_key
             self.scope_changed.emit(*new_key)
@@ -140,7 +139,8 @@ class Sidebar(Pane):
             self.library.add_folder(path)
 
     def add_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Добавить аудиофайл", "", "Аудио (*.mp3 *.wav)")
+        filt = "Аудио (*.mp3 *.wav *.flac *.ogg *.opus *.m4a *.aac *.wma);;Все файлы (*)"
+        path, _ = QFileDialog.getOpenFileName(self, "Добавить аудиофайл", "", filt)
         if path:
             self.library.add_file(path)
 
@@ -172,5 +172,6 @@ class Sidebar(Pane):
 
     def _delete_playlist(self, playlist_id):
         pl = next(p for p in self.library.playlists() if p.id == playlist_id)
-        if confirm(self, f"Удалить плейлист «{pl.name}»?", "Записи останутся в библиотеке."):
+        ask = True if self.settings is None else self.settings.data.confirm_destructive
+        if not ask or confirm(self, f"Удалить плейлист «{pl.name}»?", "Записи останутся в библиотеке."):
             self.library.delete_playlist(playlist_id)

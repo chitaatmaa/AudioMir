@@ -4,7 +4,7 @@
    @ICONS@ подставляется в main.py (путь к папке с иконками)
 */
 
-QWidget { color: #E6E8EB; font-family: "Segoe UI", "Inter", sans-serif; font-size: 13px; }
+QWidget { color: #E6E8EB; font-family: "Segoe UI", "Inter", "Noto Sans", "Ubuntu", sans-serif; font-size: 13px; }
 QWidget:disabled { color: #5B6570; }
 QMainWindow { background: #121417; }
 QDialog, QMessageBox { background: #1A1D21; }
@@ -26,19 +26,28 @@ QLabel[role="muted"] { color: #9AA3AD; font-size: 12px; }
 QLabel[role="field"] {
     background: #22262B; border: 1px solid #2E343B; border-radius: 6px;
     padding: 4px 8px; min-width: 52px;
-    font-family: Consolas, "Courier New", monospace;
+    font-family: Consolas, "JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
     qproperty-alignment: 'AlignRight | AlignVCenter';
 }
-QLabel#time { font-family: Consolas, "Courier New", monospace; color: #9AA3AD; }
+QLabel#time { font-family: Consolas, "JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace; color: #9AA3AD; }
 QLabel#dot  { background: #F5A524; border-radius: 4px; }
 
-/* ----- поля ввода ----- */
+/* ----- поля ввода и выпадающие списки ----- */
 QLineEdit {
     background: #22262B; border: 1px solid #2E343B; border-radius: 6px;
     padding: 5px 8px; selection-background-color: #2DD4BF; selection-color: #0B1F1C;
 }
 QLineEdit:focus { border-color: #2DD4BF; }
-QLineEdit[role="field"] { font-family: Consolas, "Courier New", monospace; qproperty-alignment: AlignRight; }
+QLineEdit[role="field"] { font-family: Consolas, "JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace; qproperty-alignment: AlignRight; }
+
+QComboBox {
+    background: #22262B; color: #E6E8EB; border: 1px solid #2E343B; border-radius: 6px; padding: 4px 8px;
+}
+QComboBox:hover, QComboBox:focus { border-color: #2DD4BF; }
+QComboBox QAbstractItemView {
+    background: #22262B; color: #E6E8EB; border: 1px solid #2E343B; outline: 0;
+    selection-background-color: rgba(45, 212, 191, 45); selection-color: #5EEAD4;
+}
 
 /* ----- кнопки ----- */
 QPushButton {
@@ -88,6 +97,18 @@ QTreeWidget::item { padding: 5px 6px; border-radius: 6px; }
 QTreeWidget::item:hover { background: #1F2328; }
 QTreeWidget::item:selected { background: rgba(45, 212, 191, 38); color: #5EEAD4; }
 
+/* ----- диалог выбора файлов/папок ----- */
+QFileDialog QListView, QFileDialog QTreeView {
+    background: #15181C; alternate-background-color: #181B20; color: #E6E8EB;
+    border: 1px solid #2E343B; border-radius: 6px; outline: 0;
+    selection-background-color: rgba(45, 212, 191, 45); selection-color: #5EEAD4;
+}
+QFileDialog QListView::item, QFileDialog QTreeView::item { padding: 3px 6px; }
+QFileDialog QListView::item:hover, QFileDialog QTreeView::item:hover { background: #1F2328; }
+QFileDialog QListView::item:selected, QFileDialog QTreeView::item:selected {
+    background: rgba(45, 212, 191, 45); color: #5EEAD4;
+}
+
 /* ----- таблица ----- */
 QTableView {
     background: #15181C; alternate-background-color: #181B20; border: none; outline: 0;
@@ -99,8 +120,8 @@ QHeaderView::section {
     background: #1A1D21; color: #9AA3AD; padding: 6px 8px; border: none;
     border-bottom: 1px solid #2E343B; border-right: 1px solid #22262B; font-weight: 600;
 }
-QHeaderView::up-arrow   { image: url(@ICONS@/sort_up.svg);   width: 12px; height: 12px; }
-QHeaderView::down-arrow { image: url(@ICONS@/sort_down.svg); width: 12px; height: 12px; }
+QHeaderView::up-arrow   { image: url("@ICONS@/sort_up.svg");   width: 12px; height: 12px; }
+QHeaderView::down-arrow { image: url("@ICONS@/sort_down.svg"); width: 12px; height: 12px; }
 QTableCornerButton::section { background: #1A1D21; border: none; }
 
 /* ----- полосы прокрутки ----- */

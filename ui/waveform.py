@@ -7,7 +7,6 @@ from PySide6.QtWidgets import QWidget
 from ui.timefmt import fmt_time
 
 RULER_H = 24
-# за сколько пикселей от границы выделения её можно схватить
 EDGE_PX = 6
 MIN_SEL = 0.05
 MIN_VIEW = 0.25
@@ -22,8 +21,6 @@ SEL_FILL, MID_LINE = QColor(45, 212, 191, 38), QColor("#262C33")
 class Waveform(QWidget):
     seek_requested = Signal(float)
     selection_changed = Signal(object)
-    seek_requested = Signal(float)
-    selection_changed = Signal(object)
     selection_committed = Signal(object)
 
     def __init__(self):
@@ -31,10 +28,13 @@ class Waveform(QWidget):
         self.setMinimumHeight(150)
         self.setMouseTracking(True)
         self.peaks = None
+        self._peaks_rev = 0
         self.duration = 0.0
         self.loading = False
         self.position = 0.0
         self.sel = None
+        self._pending_mark = None
+        self.autoscroll = True
         self.view_start, self.view_len = 0.0, 1.0
         self._mode = None
         self._press_x, self._press_t = 0.0, 0.0
@@ -42,27 +42,51 @@ class Waveform(QWidget):
 
     def clear(self):
         self.peaks, self.duration, self.loading, self.sel, self.position = None, 0.0, False, None, 0.0
+        self._pending_mark = None
+        self._peaks_rev += 1
         self.update()
 
     def set_loading(self):
         self.clear()
         self.loading = True
+        self._peaks_rev += 1
         self.update()
 
-    def set_peaks(self, peaks, duration):
-        self.peaks, self.duration, self.loading = peaks, float(duration), False
+    def set_flat(self, duration):
+        self.duration = max(0.0, float(duration))
+        self.peaks = [(0.0, 0.0)] * 3000 if self.duration > 0 else None
+        self.loading = False
+        self._pending_mark = None
+        self._peaks_rev += 1
         self.view_start, self.view_len = 0.0, max(self.duration, 0.001)
         self.sel, self.position = None, 0.0
         self.update()
 
+    def set_peaks(self, peaks, duration):
+        self.peaks, self.duration, self.loading = peaks, float(duration), False
+        self._pending_mark = None
+        self._peaks_rev += 1
+        self.view_start, self.view_len = 0.0, max(self.duration, 0.001)
+        self.sel, self.position = None, 0.0
+        self.update()
+
+    def update_peaks(self, peaks, duration):
+        self.peaks = peaks
+        if duration > 0 and self.duration <= 0:
+            self.duration = float(duration)
+            self.view_start, self.view_len = 0.0, max(self.duration, 0.001)
+        self.loading = False
+        self._peaks_rev += 1
+        self.update()
+
     def set_selection(self, sel):
         self.sel = sel
+        self._pending_mark = None
         self.update()
 
     def set_position(self, sec):
         self.position = sec
-        # окно прокручивается за курсором при воспроизведении
-        if self.duration and self._mode is None:
+        if self.autoscroll and self.duration and self._mode is None:
             end = self.view_start + self.view_len
             if sec < self.view_start or sec > end:
                 self.view_start = sec - 0.05 * self.view_len
@@ -118,6 +142,13 @@ class Waveform(QWidget):
                 if -2 <= x <= w + 2:
                     p.drawLine(QPointF(x, RULER_H), QPointF(x, h))
                     p.fillRect(QRectF(x - 3, RULER_H + 1, 6, 14), ACCENT)
+        elif self._pending_mark is not None:
+            xm = self._x_at(self._pending_mark)
+            if -2 <= xm <= w + 2:
+                pen = QPen(ACCENT, 2, Qt.DashLine)
+                p.setPen(pen)
+                p.drawLine(QPointF(xm, RULER_H), QPointF(xm, h))
+                p.fillRect(QRectF(xm - 3, RULER_H + 1, 6, 10), ACCENT)
         x = self._x_at(self.position)
         if 0 <= x <= w:
             p.setPen(QPen(AMBER, 2))
@@ -126,11 +157,10 @@ class Waveform(QWidget):
             p.setBrush(AMBER)
             p.drawPolygon(QPolygonF([QPointF(x - 6, RULER_H - 9), QPointF(x + 6, RULER_H - 9), QPointF(x, RULER_H + 1)]))
 
-    # фон, линейку и волну рисуем в картинку и кэшируем, при воспроизведении перерисовывается только курсор
     def _base(self):
         dpr = self.devicePixelRatioF()
         key = (self.width(), self.height(), dpr, self.view_start, self.view_len, self.sel,
-               id(self.peaks), self.loading)
+               self._peaks_rev, self.loading)
         if key != self._cache_key:
             pm = QPixmap(int(self.width() * dpr), int(self.height() * dpr))
             pm.setDevicePixelRatio(dpr)
@@ -208,21 +238,29 @@ class Waveform(QWidget):
         return None
 
     def mousePressEvent(self, e):
-        if e.button() != Qt.LeftButton or not self.duration:
+        if not self.duration:
             return
         x, y = e.position().x(), e.position().y()
         self._press_x = x
-        # клик по линейке тоже перематывает
-        if y <= RULER_H:
-            self._mode = "ruler"
-            self.seek_requested.emit(self._clamp_t(self._t_at(x)))
-            return
-        edge = self._edge_at(x)
-        if edge is not None:
-            self._mode = ("edge", edge)
-        else:
-            self._mode = "click"
-            self._press_t = self._clamp_t(self._t_at(x))
+        self._press_t = self._clamp_t(self._t_at(x))
+
+        if e.button() == Qt.LeftButton:
+            if y <= RULER_H:
+                self._mode = "ruler"
+                self.seek_requested.emit(self._press_t)
+                return
+            edge = self._edge_at(x)
+            if edge is not None:
+                self._mode = ("edge", edge)
+            else:
+                self._mode = "lmb_seek"
+                self.seek_requested.emit(self._press_t)
+        elif e.button() == Qt.RightButton:
+            edge = self._edge_at(x)
+            if edge is not None:
+                self._mode = ("edge", edge)
+            else:
+                self._mode = "rclick"
 
     def mouseMoveEvent(self, e):
         x = e.position().x()
@@ -230,7 +268,7 @@ class Waveform(QWidget):
             self.setCursor(Qt.SizeHorCursor if self._edge_at(x) is not None else Qt.ArrowCursor)
             return
         t = self._clamp_t(self._t_at(x))
-        if self._mode == "ruler":
+        if self._mode in ("ruler", "lmb_seek"):
             self.seek_requested.emit(t)
         elif isinstance(self._mode, tuple):
             a, b = self.sel
@@ -242,10 +280,10 @@ class Waveform(QWidget):
             self.selection_changed.emit(self.sel)
             self.update()
         else:
-            # пока не сдвинули мышь - это клик, сдвинули - выделение
-            if self._mode == "click" and abs(x - self._press_x) > 4:
-                self._mode = "select"
-            if self._mode == "select":
+            if self._mode == "rclick" and abs(x - self._press_x) > 4:
+                self._mode = "rselect"
+                self._pending_mark = None
+            if self._mode == "rselect":
                 a, b = sorted((self._press_t, t))
                 if b - a >= MIN_SEL:
                     self.sel = (a, b)
@@ -253,23 +291,39 @@ class Waveform(QWidget):
                     self.update()
 
     def mouseReleaseEvent(self, e):
-            # клик без движения: снимаем выделение и перематываем
-            if self._mode == "click":
-                if self.sel is not None:
-                    self.sel = None
-                    self.selection_changed.emit(None)
-                    self.selection_committed.emit(None)
-                self.seek_requested.emit(self._press_t)
+        if self._mode == "lmb_seek":
+            self.seek_requested.emit(self._clamp_t(self._t_at(e.position().x())))
+        elif self._mode == "rclick":
+            t = self._press_t
+            if self.sel is None:
+                if self._pending_mark is None:
+                    self._pending_mark = t
+                else:
+                    a, b = sorted((self._pending_mark, t))
+                    self._pending_mark = None
+                    if b - a >= MIN_SEL:
+                        self.sel = (a, b)
+                        self.selection_changed.emit(self.sel)
+                        self.selection_committed.emit(self.sel)
                 self.update()
-            elif self._mode == "select" or isinstance(self._mode, tuple):
+            else:
+                a, b = self.sel
+                if abs(t - a) <= abs(t - b):
+                    a = min(t, b - MIN_SEL)
+                else:
+                    b = max(t, a + MIN_SEL)
+                self.sel = (max(0.0, a), min(self.duration, b))
+                self.selection_changed.emit(self.sel)
                 self.selection_committed.emit(self.sel)
-            self._mode = None
+                self.update()
+        elif self._mode == "rselect" or isinstance(self._mode, tuple):
+            self.selection_committed.emit(self.sel)
+        self._mode = None
 
     def wheelEvent(self, e):
         if not self.duration:
             return
         dy = e.angleDelta().y() or e.angleDelta().x()
-        # ctrl + колесо масштаб, просто колесо прокрутка
         if e.modifiers() & Qt.ControlModifier:
             self.zoom_by(0.8 if dy > 0 else 1.25, e.position().x())
         else:

@@ -210,6 +210,7 @@ def _read_with_ffprobe(
             ],
             capture_output=True,
             timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if proc.returncode != 0 or not proc.stdout:
             return None

@@ -6,39 +6,40 @@ import os
 import re
 import tempfile
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QObject, QStandardPaths, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QCoreApplication, QObject, QThread, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QMediaMetaData, QMediaPlayer
 
 from core.api import LibraryService
 from core.metadata import fix_tag_encoding, is_supported_audio, read_audio_metadata
 from core.models import Playlist, Track
 from core.query import SearchIndex, TrackFilterCriteria, filter_tracks, sort_tracks
+from core.settings import app_data_dir
 
-# ~16 строк на трек при indent=2 -> 310 треков ≈ 4960 строк в одном JSON-файле
 SHARD_MAX_TRACKS = 310
 _SHARD_NUM_RX = re.compile(r"^tracks_(\d+)\.json$")
 
 
 def normalize_path(path: str) -> str:
-    return os.path.normpath(os.path.abspath(path)).replace("\\", "/")
+    return Path(os.path.normpath(os.path.abspath(path))).as_posix()
+
+
+def path_key(norm_path: str) -> str:
+    return Path(os.path.normcase(os.path.normpath(norm_path))).as_posix()
 
 
 def make_track_id(norm_path: str) -> str:
-    key = norm_path.lower() if os.name == "nt" else norm_path
-    return "t_" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+    return "t_" + hashlib.sha1(path_key(norm_path).encode("utf-8")).hexdigest()[:16]
 
 
 def _default_storage_path() -> Path:
-    base = QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)
-    folder = Path(base) if base else (Path.home() / ".audiomir")
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder / "library.json"
+    return app_data_dir() / "library.json"
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,7 @@ class _CachedRecord:
 
 class _ScanWorker(QObject):
     progress = Signal(int, int)
-    finished = Signal(list, list, list, list)  # scanned_folders, new_records, need_qt_probe, errors
+    finished = Signal(list, list, list, list)
 
     def __init__(
         self,
@@ -69,16 +70,16 @@ class _ScanWorker(QObject):
         self._cancel.set()
 
     def _owner_folder(self, file_path: str, fallback: str) -> str:
-        prefix_target = file_path.lower() if os.name == "nt" else file_path
+        target = Path(file_path)
         for root in self._all_folders:
-            cmp_root = root.lower() if os.name == "nt" else root
-            if prefix_target.startswith(cmp_root.rstrip("/") + "/"):
+            if target.is_relative_to(Path(root)):
                 return root
         return fallback
 
     def run(self) -> None:
         discovered: list[tuple[str, str, os.stat_result | None]] = []
         seen_paths: set[str] = set()
+        seen_dirs: set[str] = set()
         errors: list[str] = []
 
         for root in self._targets:
@@ -87,6 +88,7 @@ class _ScanWorker(QObject):
             if not os.path.isdir(root):
                 errors.append(f"Папка недоступна: {root}")
                 continue
+            seen_dirs.add(path_key(normalize_path(os.path.realpath(root))))
             stack = [root]
             while stack and not self._cancel.is_set():
                 current_dir = stack.pop()
@@ -96,19 +98,23 @@ class _ScanWorker(QObject):
                             if self._cancel.is_set():
                                 break
                             try:
-                                if entry.is_dir(follow_symlinks=False):
-                                    stack.append(entry.path)
-                                elif entry.is_file(follow_symlinks=False) and is_supported_audio(entry.name):
+                                if entry.is_dir(follow_symlinks=True):
+                                    real_dir = path_key(normalize_path(os.path.realpath(entry.path)))
+                                    if real_dir not in seen_dirs:
+                                        seen_dirs.add(real_dir)
+                                        stack.append(entry.path)
+                                elif entry.is_file(follow_symlinks=True) and is_supported_audio(entry.name):
                                     norm_p = normalize_path(entry.path)
-                                    dedup_key = norm_p.lower() if os.name == "nt" else norm_p
+                                    dedup_key = path_key(norm_p)
                                     if dedup_key in seen_paths:
                                         continue
                                     seen_paths.add(dedup_key)
-                                    st = entry.stat(follow_symlinks=False)
+                                    st = entry.stat(follow_symlinks=True)
                                     owner = self._owner_folder(norm_p, root)
                                     discovered.append((owner, norm_p, st))
                             except OSError:
-                                discovered.append((root, normalize_path(entry.path), None))
+                                if is_supported_audio(entry.name):
+                                    discovered.append((root, normalize_path(entry.path), None))
                 except OSError as exc:
                     errors.append(f"Нет доступа к папке {current_dir}: {exc}")
 
@@ -125,10 +131,10 @@ class _ScanWorker(QObject):
             if st is None:
                 need_qt_probe.append((owner, norm_p, None, None))
                 continue
-            cached = self._cached.get(norm_p)
+            cached = self._cached.get(path_key(norm_p))
             if cached and cached.mtime_ns == st.st_mtime_ns and cached.size == st.st_size:
                 track = cached.track
-                if track.folder != owner:
+                if path_key(track.folder) != path_key(owner):
                     track = replace(track, folder=owner)
                 records.append(_CachedRecord(track, cached.mtime_ns, cached.size, cached.user_edited))
             else:
@@ -182,7 +188,6 @@ class _ScanWorker(QObject):
 
 
 class _QtMediaProber(QObject):
-    """Тихая проба нестандартных файлов (MP4/MKV/гигантские обложки) встроенным движком QtMultimedia."""
     done = Signal(list, list)
 
     def __init__(self, parent=None):
@@ -304,7 +309,6 @@ class RealLibrary(LibraryService):
         self._playlists: dict[str, Playlist] = {}
         self._search_index = SearchIndex()
 
-        # Шарды: shard_name -> list[track_id], track_id -> shard_name
         self._shards: dict[str, list[str]] = {}
         self._track_shard: dict[str, str] = {}
         self._dirty_manifest = False
@@ -318,8 +322,7 @@ class RealLibrary(LibraryService):
 
         self._scan_thread: QThread | None = None
         self._scan_worker: _ScanWorker | None = None
-        self._prober = _QtMediaProber(self)
-        self._prober.done.connect(self._on_qt_probe_done)
+        self._prober: _QtMediaProber | None = None
         self._pending_scan_context: tuple[list[str], list[_CachedRecord], list[str]] | None = None
 
         self._load_from_json()
@@ -328,7 +331,11 @@ class RealLibrary(LibraryService):
         if app is not None:
             app.aboutToQuit.connect(self.shutdown)
 
-    # ---------- Шардированное JSON-хранилище (~5000 строк в файле) ----------
+    def _get_prober(self) -> _QtMediaProber:
+        if self._prober is None:
+            self._prober = _QtMediaProber(self)
+            self._prober.done.connect(self._on_qt_probe_done)
+        return self._prober
 
     def _next_shard_name(self) -> str:
         max_idx = -1
@@ -375,7 +382,11 @@ class RealLibrary(LibraryService):
             if not isinstance(item, dict):
                 continue
             try:
-                path = normalize_path(str(item["path"]))
+                raw_path = str(item["path"])
+                raw_folder = str(item["folder"])
+                if not os.path.isabs(raw_path) or not os.path.isabs(raw_folder):
+                    continue
+                path = normalize_path(raw_path)
                 tid = str(item.get("id") or make_track_id(path))
                 user_edited = bool(item.get("user_edited", False))
                 title = str(item["title"])
@@ -400,7 +411,7 @@ class RealLibrary(LibraryService):
                     format=str(item["format"]),
                     sample_rate=int(item["sample_rate"]),
                     channels=int(item["channels"]),
-                    folder=normalize_path(str(item["folder"])),
+                    folder=normalize_path(raw_folder),
                     modified=datetime.fromtimestamp(float(item["modified_ts"])),
                 )
                 rec = _CachedRecord(
@@ -410,7 +421,7 @@ class RealLibrary(LibraryService):
                     user_edited=user_edited,
                 )
                 self._records[tid] = rec
-                self._by_path[path] = tid
+                self._by_path[path_key(path)] = tid
                 if assign_shards:
                     self._assign_to_shard(tid)
                 elif shard_name:
@@ -431,13 +442,15 @@ class RealLibrary(LibraryService):
             self.error.emit(f"Не удалось прочитать кэш библиотеки ({exc}). Будет создан новый.")
             return
 
-        self._folders = list(
-            dict.fromkeys(
-                normalize_path(p)
-                for p in data.get("folders", [])
-                if isinstance(p, str) and p.strip()
-            )
-        )
+        seen_folders: set[str] = set()
+        self._folders = []
+        for p in data.get("folders", []):
+            if isinstance(p, str) and p.strip() and os.path.isabs(p):
+                norm = normalize_path(p)
+                k = path_key(norm)
+                if k not in seen_folders:
+                    seen_folders.add(k)
+                    self._folders.append(norm)
 
         self._playlists.clear()
         for pl in data.get("playlists", []):
@@ -475,7 +488,6 @@ class RealLibrary(LibraryService):
             except (OSError, json.JSONDecodeError, ValueError):
                 self._dirty_manifest = True
 
-        # Автоматическая миграция со старого единого library.json (v1) в шарды
         legacy_tracks = data.get("tracks")
         if isinstance(legacy_tracks, list) and legacy_tracks:
             self._parse_track_items(legacy_tracks, assign_shards=True)
@@ -490,19 +502,27 @@ class RealLibrary(LibraryService):
         tmp_path: str | None = None
         try:
             target_path.parent.mkdir(parents=True, exist_ok=True)
+            safe_prefix = (target_path.stem.encode("utf-8")[:40].decode("utf-8", errors="ignore") or "tmp") + "_"
             with tempfile.NamedTemporaryFile(
                 mode="w",
                 encoding="utf-8",
                 dir=str(target_path.parent),
-                prefix=target_path.stem + "_",
+                prefix=safe_prefix,
                 suffix=".tmp",
                 delete=False,
             ) as tmp:
                 tmp_path = tmp.name
                 json.dump(payload, tmp, ensure_ascii=False, indent=2)
                 tmp.flush()
-            os.replace(tmp_path, target_path)
-            tmp_path = None
+            for attempt in range(5):
+                try:
+                    os.replace(tmp_path, target_path)
+                    tmp_path = None
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.03)
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 try:
@@ -597,7 +617,6 @@ class RealLibrary(LibraryService):
                 self._playlists[pid] = replace(pl, track_ids=new_ids)
                 touched = True
         return touched
-    # ---------- Контракт LibraryService ----------
 
     def folders(self) -> list:
         return list(self._folders)
@@ -626,21 +645,27 @@ class RealLibrary(LibraryService):
         if not os.path.isdir(norm):
             self.error.emit(f"Папка не найдена: {path}")
             return
-        if norm not in self._folders:
+        norm_key = path_key(norm)
+        existing = next((f for f in self._folders if path_key(f) == norm_key), None)
+        if existing is None:
             self._folders.append(norm)
             self._schedule_save(manifest=True)
             self.folders_changed.emit()
-        self.rescan(norm)
+            target = norm
+        else:
+            target = existing
+        self.rescan(target)
 
     def remove_folder(self, path: str) -> None:
-        norm = normalize_path(path)
-        if norm not in self._folders:
+        norm_key = path_key(normalize_path(path))
+        existing = next((f for f in self._folders if path_key(f) == norm_key), None)
+        if existing is None:
             return
-        self._folders.remove(norm)
-        removed_ids = {tid for tid, rec in self._records.items() if rec.track.folder == norm}
+        self._folders.remove(existing)
+        removed_ids = {tid for tid, rec in self._records.items() if path_key(rec.track.folder) == norm_key}
         for tid in removed_ids:
             rec = self._records.pop(tid)
-            self._by_path.pop(rec.track.path, None)
+            self._by_path.pop(path_key(rec.track.path), None)
             self._remove_from_shard(tid)
 
         playlists_touched = self._prune_playlists(removed_ids)
@@ -653,7 +678,8 @@ class RealLibrary(LibraryService):
 
     def rescan(self, path: str | None = None) -> None:
         self._stop_scan_thread()
-        self._prober.cancel()
+        if self._prober is not None:
+            self._prober.cancel()
 
         targets = [normalize_path(path)] if path else list(self._folders)
         if not targets:
@@ -663,7 +689,7 @@ class RealLibrary(LibraryService):
             return
 
         self.scan_started.emit()
-        cached_by_path = {rec.track.path: rec for rec in self._records.values()}
+        cached_by_path = {path_key(rec.track.path): rec for rec in self._records.values()}
 
         thread = QThread(self)
         worker = _ScanWorker(targets, list(self._folders), cached_by_path)
@@ -704,7 +730,7 @@ class RealLibrary(LibraryService):
 
         if need_qt_probe:
             self._pending_scan_context = (scanned_folders, new_records, errors)
-            self._prober.start(need_qt_probe)
+            self._get_prober().start(need_qt_probe)
             return
 
         self._commit_scan(scanned_folders, new_records, [], errors)
@@ -724,30 +750,30 @@ class RealLibrary(LibraryService):
         skipped: list[str],
         errors: list[str],
     ) -> None:
-        scanned_set = set(scanned_folders)
+        scanned_keys = {path_key(f) for f in scanned_folders}
         new_ids = {r.track.id for r in new_records}
 
         removed_ids = {
             k for k, v in self._records.items()
-            if v.track.folder in scanned_set and k not in new_ids
+            if path_key(v.track.folder) in scanned_keys and k not in new_ids
         }
         for tid in removed_ids:
             old = self._records.pop(tid)
-            self._by_path.pop(old.track.path, None)
+            self._by_path.pop(path_key(old.track.path), None)
             self._remove_from_shard(tid)
 
         for rec in new_records:
-            old_id = self._by_path.get(rec.track.path)
+            p_key = path_key(rec.track.path)
+            old_id = self._by_path.get(p_key)
             if old_id and old_id != rec.track.id:
                 self._records.pop(old_id, None)
                 self._remove_from_shard(old_id)
             prev = self._records.get(rec.track.id)
             self._records[rec.track.id] = rec
-            self._by_path[rec.track.path] = rec.track.id
+            self._by_path[p_key] = rec.track.id
             if prev is None or prev != rec:
                 self._assign_to_shard(rec.track.id)
 
-        # Чистим плейлисты от удалённых файлов, только если папка была доступна (без errors)
         playlists_touched = self._prune_playlists(removed_ids) if not errors else False
         self._rebuild_memory_views()
         self._schedule_save(manifest=playlists_touched)
@@ -764,14 +790,14 @@ class RealLibrary(LibraryService):
         if not os.path.isfile(norm):
             self.error.emit(f"Файл не найден: {path}")
             return
-        if norm in self._by_path:
+        p_key = path_key(norm)
+        if p_key in self._by_path:
             return
 
-        folder = normalize_path(str(Path(norm).parent))
+        folder = Path(norm).parent.as_posix()
+        target_p = Path(norm)
         for watched in sorted(self._folders, key=len, reverse=True):
-            cmp_norm = norm.lower() if os.name == "nt" else norm
-            cmp_root = watched.lower() if os.name == "nt" else watched
-            if cmp_norm.startswith(cmp_root.rstrip("/") + "/"):
+            if target_p.is_relative_to(Path(watched)):
                 folder = watched
                 break
 
@@ -792,7 +818,7 @@ class RealLibrary(LibraryService):
                 modified=meta.modified,
             )
             self._records[tid] = _CachedRecord(track, meta.mtime_ns, meta.size, False)
-            self._by_path[norm] = tid
+            self._by_path[p_key] = tid
             self._assign_to_shard(tid)
             self._rebuild_memory_views()
             self._schedule_save()
@@ -800,7 +826,7 @@ class RealLibrary(LibraryService):
         except Exception:
             st = os.stat(norm)
             self._pending_scan_context = ([], [], [])
-            self._prober.start([(folder, norm, st, None)])
+            self._get_prober().start([(folder, norm, st, None)])
 
     def update_track(self, track_id: str, title: str, artist: str, album: str) -> None:
         rec = self._records.get(track_id)
@@ -817,7 +843,7 @@ class RealLibrary(LibraryService):
     def remove_track(self, track_id: str) -> None:
         rec = self._records.pop(track_id, None)
         if rec:
-            self._by_path.pop(rec.track.path, None)
+            self._by_path.pop(path_key(rec.track.path), None)
             self._remove_from_shard(track_id)
 
         playlists_touched = False
@@ -879,6 +905,7 @@ class RealLibrary(LibraryService):
         self.playlists_changed.emit()
 
     def shutdown(self) -> None:
-        self._prober.cancel()
+        if self._prober is not None:
+            self._prober.cancel()
         self._stop_scan_thread()
         self._flush_save()

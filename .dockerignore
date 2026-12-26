@@ -1,0 +1,13 @@
+.venv/
+venv/
+.venv_win/
+__pycache__/
+*.pyc
+.idea/
+docs/
+documents/
+cache/
+tests/
+data/
+.ruff_cache/
+.pytest_cache/

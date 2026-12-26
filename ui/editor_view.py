@@ -9,8 +9,6 @@ from ui.widgets import Pane, tool_button
 class EditorView(Pane):
     seek_requested = Signal(float)
     selection_changed = Signal(object)
-    seek_requested = Signal(float)
-    selection_changed = Signal(object)
     selection_committed = Signal(object)
 
     def __init__(self):
@@ -86,11 +84,15 @@ class EditorView(Pane):
     def show_track(self, track):
         self.title.setText(track.title)
         self.subtitle.setText(f"{track.filename}  ·  {track.folder}")
-        self.wave.set_loading()
+        self.wave.set_flat(track.duration)
         self._fill_fields(None)
 
     def set_peaks(self, peaks, duration):
-        self.wave.set_peaks(peaks, duration)
+        # Не сбрасываем выделение и текущую позицию, если пользователь уже начал работать на прямой волне
+        self.wave.update_peaks(peaks, duration)
+
+    def update_peaks(self, peaks, duration):
+        self.wave.update_peaks(peaks, duration)
 
     def set_position(self, sec):
         self.wave.set_position(sec)
@@ -107,10 +109,10 @@ class EditorView(Pane):
             self._set_selection(None)
 
     def _set_selection(self, sel):
-            self.wave.set_selection(sel)
-            self._fill_fields(sel)
-            self.selection_changed.emit(sel)
-            self.selection_committed.emit(sel)
+        self.wave.set_selection(sel)
+        self._fill_fields(sel)
+        self.selection_changed.emit(sel)
+        self.selection_committed.emit(sel)
 
     def _on_wave_selection(self, sel):
         self._fill_fields(sel)

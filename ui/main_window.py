@@ -1,11 +1,14 @@
 import time
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence, QUndoCommand, QUndoStack
-from PySide6.QtWidgets import (QFileDialog, QLabel, QMainWindow, QMessageBox, QProgressBar,
+from PySide6.QtWidgets import (QLabel, QMainWindow, QMessageBox, QProgressBar,
                                QSplitter, QVBoxLayout, QWidget)
 
-from ui.dialogs import confirm, show_skipped
+from core.audio_dsp import probe_audio_stream_info
+from core.media_keys import MediaControlsBridge
+from core.settings import AppSettings
+from ui.dialogs import ExportDialog, show_skipped
 from ui.editor_view import EditorView
 from ui.inspector import Inspector
 from ui.library_view import LibraryView
@@ -25,7 +28,6 @@ class SetParamsCommand(QUndoCommand):
         self.inspector.set_values(*self.old)
 
     def redo(self):
-        # при первом push значения уже выставлены пользователем
         if self._first:
             self._first = False
             return
@@ -33,14 +35,19 @@ class SetParamsCommand(QUndoCommand):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, services):
+    def __init__(self, services, settings: AppSettings | None = None):
         super().__init__()
         self.lib, self.playback, self.editor = services.library, services.playback, services.editor
+        self.settings = settings or AppSettings()
         self._editor_track = None
-        self._preview_on = False
         self._showing_error = False
         self._suppress_error_until = 0.0
         self.undo_stack = QUndoStack(self)
+
+        self._settings_timer = QTimer(self)
+        self._settings_timer.setSingleShot(True)
+        self._settings_timer.setInterval(300)
+        self._settings_timer.timeout.connect(self._save_runtime_settings)
 
         self.setWindowTitle("АудиоМир")
         self.setMinimumSize(1024, 600)
@@ -50,12 +57,17 @@ class MainWindow(QMainWindow):
         self._build_actions()
         self._build_status()
         self._connect()
+        self.media_controls = MediaControlsBridge(self.playback, window=self, on_play_empty=self._toggle_play)
+        self._apply_settings()
+        self._restore_state()
         self._refresh_actions()
-        self.transport.set_volume(80)
+
+        if self.settings.data.auto_rescan_on_startup and self.lib.folders():
+            QTimer.singleShot(350, self.lib.rescan)
 
     def _build_ui(self):
-        self.sidebar = Sidebar(self.lib)
-        self.library_view = LibraryView(self.lib)
+        self.sidebar = Sidebar(self.lib, settings=self.settings)
+        self.library_view = LibraryView(self.lib, settings=self.settings)
         self.editor_view = EditorView()
         self.inspector = Inspector()
         self.transport = TransportBar()
@@ -117,7 +129,7 @@ class MainWindow(QMainWindow):
         self.act_undo = self.undo_stack.createUndoAction(self, "Отменить")
         self.act_undo.setShortcut(QKeySequence.Undo)
         self.act_redo = self.undo_stack.createRedoAction(self, "Повторить")
-        self.act_redo.setShortcut(QKeySequence("Ctrl+Y"))
+        self.act_redo.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence(QKeySequence.Redo)])
         edit_menu.addAction(self.act_undo)
         edit_menu.addAction(self.act_redo)
         edit_menu.addSeparator()
@@ -134,8 +146,6 @@ class MainWindow(QMainWindow):
         play_menu.addAction(a("Назад на 5 секунд", lambda: self._seek_relative(-5000), "Left"))
         play_menu.addAction(a("Вперёд на 5 секунд", lambda: self._seek_relative(5000), "Right"))
         play_menu.addSeparator()
-        self.act_preview = a("Прослушать результат", self._on_preview_toggled, "Ctrl+P", checkable=True)
-        play_menu.addAction(self.act_preview)
         play_menu.addAction(a("Режим повтора", self.transport.cycle_repeat, "Ctrl+R"))
         play_menu.addAction(a("Перемешать", self.transport.toggle_shuffle, "Ctrl+H"))
 
@@ -177,27 +187,67 @@ class MainWindow(QMainWindow):
         t.prev_clicked.connect(pb.previous)
         t.next_clicked.connect(pb.next)
         t.seek_relative.connect(self._seek_relative)
-        t.seek_absolute.connect(pb.seek)
-        t.volume_changed.connect(pb.set_volume)
+        t.seek_absolute.connect(self._seek_from_transport)
+        t.volume_changed.connect(self._on_volume_changed)
         t.repeat_changed.connect(pb.set_repeat)
         t.shuffle_toggled.connect(pb.set_shuffle)
 
         self.editor_view.seek_requested.connect(self._seek_from_waveform)
+        ed.waveform_progress.connect(self._on_waveform_progress)
         ed.waveform_ready.connect(self._on_waveform)
         ed.waveform_failed.connect(self._on_waveform_failed)
+        ed.precache_progress.connect(self._on_precache_progress)
+        ed.precache_finished.connect(self._on_precache_finished)
         ed.save_progress.connect(lambda v: self._show_progress("Сохранение…", v, 100))
         ed.save_finished.connect(self._on_saved)
         ed.save_failed.connect(self._show_error)
 
         ins = self.inspector
         ins.edit_committed.connect(lambda text, old, new: self.undo_stack.push(SetParamsCommand(ins, text, old, new)))
-        ins.params_changed.connect(self._apply_preview)
+        ins.params_changed.connect(self._on_params_changed)
 
         lib.scan_started.connect(lambda: self._show_progress("Сканирование папок…", 0, 100))
         lib.scan_progress.connect(lambda d, n: self._show_progress("Сканирование папок…", d, n))
         lib.scan_finished.connect(self._on_scan_finished)
+        self.settings.changed.connect(self._apply_settings)
         for service in (lib, pb, ed):
             service.error.connect(self._show_error)
+
+    def _apply_settings(self):
+        d = self.settings.data
+        self.playback.set_output_device(d.output_device_id)
+        self.playback.set_stream_buffer_ms(d.stream_buffer_ms)
+        self.playback.set_prev_restart_ms(d.prev_restart_sec * 1000)
+        self.editor_view.wave.autoscroll = d.waveform_autoscroll
+        self.inspector.set_speed_unit(d.speed_unit)
+
+    def _restore_state(self):
+        d = self.settings.data
+        vol = d.volume if d.remember_volume else 80
+        self.transport.set_volume(vol)
+        if d.persist_tone_speed:
+            self.inspector.set_values(d.semitones, d.speed_pct)
+        if d.remember_last_track and d.last_track_id:
+            t = next((x for x in self.lib.tracks() if x.id == d.last_track_id), None)
+            if t is not None:
+                self._open_in_editor(t, explicit=False)
+
+    def _save_runtime_settings(self):
+        d = self.settings.data
+        if d.persist_tone_speed:
+            d.semitones = round(float(self.inspector.pitch.value()), 3)
+            d.speed_pct = round(float(self.inspector.speed.value()), 2)
+        if d.remember_volume:
+            d.volume = int(self.transport.volume.value())
+        if d.remember_last_track and self._editor_track is not None:
+            d.last_track_id = self._editor_track.id
+        self.settings.save(emit_signal=False)
+
+    def _on_volume_changed(self, percent: int):
+        self.playback.set_volume(percent)
+        self.media_controls.set_volume_percent(percent)
+        if self.settings.data.remember_volume:
+            self._settings_timer.start()
 
     def _toggle_play(self):
         if self.playback.current_track() is None:
@@ -208,10 +258,10 @@ class MainWindow(QMainWindow):
             self.playback.toggle()
 
     def _active_bounds(self):
-            cur = self.playback.current_track()
-            if cur and self._editor_track and cur.id == self._editor_track.id:
-                return self.editor_view.selection()
-            return None
+        cur = self.playback.current_track()
+        if cur and self._editor_track and cur.id == self._editor_track.id:
+            return self.editor_view.selection()
+        return None
 
     def _on_selection_committed(self, sel):
         if self._active_bounds() is not None or (
@@ -234,19 +284,25 @@ class MainWindow(QMainWindow):
             right_ms = int(round(cur_track.duration * 1000))
 
         target = pos + delta_ms
-        # При достижении левой или правой границы начинаем с начала отрезка (или трека)
         if delta_ms < 0 and target <= left_ms:
             target = left_ms
         elif delta_ms > 0 and right_ms > left_ms and target >= right_ms:
             target = left_ms
         self.playback.seek(target)
+        if self._editor_track and cur_track.id == self._editor_track.id and self.settings.data.waveform_start_from_cursor:
+            self.editor.prioritize_waveform(cur_track.id, target / 1000.0)
+
+    def _seek_from_transport(self, ms):
+        self.playback.seek(ms)
+        cur = self.playback.current_track()
+        if cur and self._editor_track and cur.id == self._editor_track.id and self.settings.data.waveform_start_from_cursor:
+            self.editor.prioritize_waveform(cur.id, ms / 1000.0)
 
     def _play_from_list(self, tracks, index):
-        if not self._open_in_editor(tracks[index], explicit=True):
-            return
+        self._open_in_editor(tracks[index], explicit=True)
         self.playback.play_queue(tracks, index)
         self.playback.set_bounds(self.editor_view.selection())
-
+        self._apply_preview()
 
     def _open_explicit(self, track):
         self._open_in_editor(track, explicit=True)
@@ -254,8 +310,7 @@ class MainWindow(QMainWindow):
     def _on_track_changed(self, track):
         self.transport.set_track(track)
         self.library_view.set_playing(track.id if track else None)
-        # редактор идёт за плеером, пока нет несохранённых правок
-        if track and not self.inspector.is_dirty():
+        if track:
             self._open_in_editor(track, explicit=False)
 
     def _on_position(self, ms):
@@ -270,32 +325,44 @@ class MainWindow(QMainWindow):
             return
         cur = self.playback.current_track()
         target_ms = int(sec * 1000)
-        # курсор поставили в записи, которая сейчас не играет — загружаем сразу на паузе
+        if self.settings.data.waveform_start_from_cursor:
+            self.editor.prioritize_waveform(track.id, sec)
         if cur is None or cur.id != track.id:
             self.playback.play_queue([track], 0, autoplay=False)
             self.playback.set_bounds(self.editor_view.selection())
+            self._apply_preview()
         self.playback.seek(target_ms)
 
     def _open_in_editor(self, track, explicit):
         if self._editor_track and self._editor_track.id == track.id:
             return True
-        # спрашиваем только когда запись открыл сам пользователь
-        if explicit and self.inspector.is_dirty():
-            if not confirm(self, "Есть несохранённые изменения",
-                           "Если открыть другую запись, настройки тональности и скорости будут потеряны.",
-                           "Открыть без сохранения"):
-                return False
         self._editor_track = track
         self.undo_stack.clear()
-        self.inspector.reset_for_new_track()
-        self.act_preview.setChecked(False)
+        if not self.settings.data.persist_tone_speed:
+            self.inspector.reset_for_new_track()
+        else:
+            self.inspector.prepare_for_track()
         self.editor_view.show_track(track)
-        self.editor.load_waveform(track.id)
+
+        cur = self.playback.current_track()
+        start_sec = (
+            (self.playback.position() / 1000.0)
+            if (cur and cur.id == track.id and self.settings.data.waveform_start_from_cursor)
+            else 0.0
+        )
+        self.editor.load_waveform(track.id, start_sec=start_sec)
+
         stereo = "моно" if track.channels == 1 else "стерео"
         self.format_label.setText(f"{track.format} · {track.sample_rate / 1000:g} кГц · {stereo} · "
                                   f"{fmt_time(track.duration)}".replace(".", ","))
         self._on_selection(None)
+        if self.settings.data.remember_last_track:
+            self._settings_timer.start()
         return True
+
+    def _on_waveform_progress(self, track_id, peaks, duration):
+        if self._editor_track and track_id == self._editor_track.id:
+            self.editor_view.update_peaks(peaks, duration)
 
     def _on_waveform(self, track_id, peaks, duration):
         if self._editor_track and track_id == self._editor_track.id:
@@ -318,19 +385,13 @@ class MainWindow(QMainWindow):
         self.act_select_all.setEnabled(has_track)
         self.act_clear_sel.setEnabled(has_track and has_sel)
 
-    def _on_preview_toggled(self, on):
-        self._preview_on = on
-        if on and self._editor_track:
-            cur = self.playback.current_track()
-            if cur is None or cur.id != self._editor_track.id:
-                self.playback.play_queue([self._editor_track], 0)
-                self.playback.set_bounds(self.editor_view.selection())
-            elif not self.playback.is_playing():
-                self.playback.play()
+    def _on_params_changed(self):
+        self._settings_timer.start()
         self._apply_preview()
 
     def _apply_preview(self):
-        self.playback.set_preview(self.inspector.params() if self._preview_on else None)
+        params = self.inspector.params()
+        self.playback.set_preview(None if params.is_default() else params)
 
     def save(self, fragment_only=False):
         track = self._editor_track
@@ -340,10 +401,22 @@ class MainWindow(QMainWindow):
         if fragment_only and params.selection is None:
             return
         suggested = self.editor.suggest_save_path(track.id, fragment_only)
-        filt = "MP3 (*.mp3);;WAV (*.wav)" if suggested.lower().endswith(".mp3") else "WAV (*.wav);;MP3 (*.mp3)"
-        path, _ = QFileDialog.getSaveFileName(self, "Сохранить как", suggested, filt)
-        if path:
-            self.editor.save(track.id, params, path, fragment_only)
+        src_sr, src_kbps = probe_audio_stream_info(track.path)
+        d = self.settings.data
+        dlg = ExportDialog(
+            track,
+            src_sr=src_sr or track.sample_rate,
+            src_kbps=src_kbps,
+            suggested_path=suggested,
+            default_fmt=d.export_format,
+            default_bitrate=d.export_mp3_bitrate,
+            default_sr=d.export_sample_rate,
+            parent=self,
+        )
+        if dlg.exec():
+            path, mp3_br, out_sr = dlg.values()
+            if path:
+                self.editor.save(track.id, params, path, fragment_only, mp3_bitrate=mp3_br, sample_rate=out_sr)
 
     def _on_saved(self, path):
         self.progress.hide()
@@ -360,8 +433,17 @@ class MainWindow(QMainWindow):
     def _on_scan_finished(self, skipped):
         self.progress.hide()
         self.statusBar().showMessage("Библиотека обновлена", 5000)
-        if skipped:
+        if skipped and self.settings.data.show_skipped_dialog:
             show_skipped(self, skipped)
+        if self.settings.data.auto_cache_waveforms:
+            self.editor.start_precache()
+
+    def _on_precache_progress(self, done, total):
+        self.statusBar().showMessage(f"Фоновое кэширование волн: {done} из {total}", 3000)
+
+    def _on_precache_finished(self, completed):
+        msg = "Кэширование волн завершено" if completed else "Кэширование волн остановлено"
+        self.statusBar().showMessage(msg, 4000)
 
     def _on_waveform_failed(self, track_id, msg):
         if self._editor_track and track_id == self._editor_track.id:
@@ -381,16 +463,13 @@ class MainWindow(QMainWindow):
             self._suppress_error_until = time.monotonic() + 0.3
 
     def _open_settings(self, section=0):
-        SettingsDialog(self, section).exec()
+        SettingsDialog(self, section, settings=self.settings, editor=self.editor).exec()
 
     def _about(self):
         QMessageBox.about(self, "О программе", "<b>АудиоМир</b><br>Версия 1.0<br>"
                           "Редактирование и библиотека аудиозаписей.")
 
     def closeEvent(self, event):
-        if self.inspector.is_dirty() and not confirm(
-                self, "Есть несохранённые изменения", "Закрыть программу без сохранения?",
-                "Закрыть без сохранения"):
-            event.ignore()
-            return
+        self._save_runtime_settings()
+        self.media_controls.shutdown()
         event.accept()

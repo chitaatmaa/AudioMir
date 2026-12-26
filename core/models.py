@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from pathlib import PureWindowsPath
+from pathlib import Path
 
 
 class RepeatMode(Enum):
@@ -26,7 +26,7 @@ class Track:
 
     @property
     def filename(self) -> str:
-        return PureWindowsPath(self.path).name
+        return Path(self.path).name
 
 
 @dataclass(frozen=True)
@@ -39,9 +39,9 @@ class Playlist:
 
 @dataclass
 class EditParams:
-    semitones: int = 0
+    semitones: float = 0.0
     speed: float = 1.0
     selection: tuple | None = None  # (начало, конец) в секундах, None если вся запись
 
     def is_default(self) -> bool:
-        return self.semitones == 0 and abs(self.speed - 1.0) < 1e-9
+        return abs(self.semitones) < 1e-6 and abs(self.speed - 1.0) < 1e-9

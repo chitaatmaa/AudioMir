@@ -2,12 +2,12 @@ import math
 import random
 from dataclasses import replace
 from datetime import datetime, timedelta
-from pathlib import PureWindowsPath
+from pathlib import Path
 
 from PySide6.QtCore import QTimer
 
 from core.api import EditorService, LibraryService, PlaybackService, Services
-from core.models import EditParams, Playlist, RepeatMode, Track
+from core.models import Playlist, RepeatMode, Track
 
 # файл, название, автор, альбом, длительность, формат, папка
 _DEMO = [
@@ -88,14 +88,14 @@ class FakeLibrary(LibraryService):
         self.scan_finished.emit(skipped)
 
     def add_file(self, path):
-        p = PureWindowsPath(path)
-        norm = str(p).replace("\\", "/")
+        p = Path(path)
+        norm = p.as_posix()
         if any(t.path == norm for t in self._tracks):
             return
         self._tracks.append(Track(
             id=self._new_id("t"), path=norm, title=p.stem, artist="Неизвестный автор", album="—",
             duration=180.0, format=(p.suffix[1:] or "mp3").upper(), sample_rate=44100, channels=2,
-            folder=str(p.parent).replace("\\", "/"), modified=datetime.now()))
+            folder=p.parent.as_posix(), modified=datetime.now()))
         self.library_changed.emit()
 
     def update_track(self, track_id, title, artist, album):
@@ -271,9 +271,10 @@ class FakeEditor(EditorService):
 
     def suggest_save_path(self, track_id, fragment_only=False):
         t = self._library.find(track_id)
-        name = "".join(c for c in t.title if c not in '<>:"/\\|?*')
-        suffix = PureWindowsPath(t.path).suffix
-        return f"{t.folder}/{name}_redacted{suffix}"
+        name = "".join(c for c in t.title if c not in '<>:"/\\|?*') or "audio"
+        src = Path(t.path)
+        tag = "_fragment" if fragment_only else "_redacted"
+        return (src.parent / f"{name}{tag}{src.suffix}").as_posix()
 
     def save(self, track_id, params, path, fragment_only=False):
         self._save_step, self._save_path = 0, path

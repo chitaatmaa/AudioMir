@@ -12,9 +12,10 @@ class LibraryView(Pane):
     play_requested = Signal(list, int)
     open_requested = Signal(object)
 
-    def __init__(self, library):
+    def __init__(self, library, settings=None):
         super().__init__(dark=True)
         self.library = library
+        self.settings = settings
         self._scope = ("all", None)
         self.model = TrackModel()
         self.proxy = TrackFilter()
@@ -109,7 +110,6 @@ class LibraryView(Pane):
     def set_playing(self, track_id):
         self.model.set_playing(track_id)
 
-    # то, что сейчас видно в таблице, в том же порядке
     def visible_tracks(self):
         return [self.model.tracks[self.proxy.mapToSource(self.proxy.index(r, 0)).row()]
                 for r in range(self.proxy.rowCount())]
@@ -167,6 +167,7 @@ class LibraryView(Pane):
 
     def _remove(self, tracks):
         what = f"«{tracks[0].title}»" if len(tracks) == 1 else f"записи ({len(tracks)})"
-        if confirm(self, f"Убрать {what} из библиотеки?", "Файлы на диске останутся нетронутыми.", "Убрать"):
+        ask = True if self.settings is None else self.settings.data.confirm_destructive
+        if not ask or confirm(self, f"Убрать {what} из библиотеки?", "Файлы на диске останутся нетронутыми.", "Убрать"):
             for t in tracks:
                 self.library.remove_track(t.id)

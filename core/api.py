@@ -73,7 +73,7 @@ class PlaybackService(QObject):
     def pause(self) -> None: _abstract()
     def toggle(self) -> None: _abstract()
     def next(self) -> None: _abstract()
-    # если играет больше 3 секунд, то в начало текущей, иначе предыдущая
+    # если играет больше порога, то в начало текущей, иначе предыдущая
     def previous(self) -> None:
         _abstract()
 
@@ -88,7 +88,17 @@ class PlaybackService(QObject):
     # играть обработанный звук без записи файла; None - вернуться к оригиналу
     def set_preview(self, params: EditParams | None) -> None:
         _abstract()
+
     def set_bounds(self, selection: tuple | None) -> None:
+        pass
+
+    def set_output_device(self, device_id: str) -> None:
+        pass
+
+    def set_stream_buffer_ms(self, ms: int) -> None:
+        pass
+
+    def set_prev_restart_ms(self, ms: int) -> None:
         pass
 
     def current_track(self) -> Track | None: _abstract()
@@ -100,15 +110,36 @@ class PlaybackService(QObject):
 class EditorService(QObject):
 
     waveform_ready = Signal(str, object, float)
+    waveform_progress = Signal(str, object, float)
     waveform_failed = Signal(str, str)
+    precache_progress = Signal(int, int)
+    precache_finished = Signal(bool)
     save_progress = Signal(int)
     save_finished = Signal(str)
     save_failed = Signal(str)
     error = Signal(str)
 
     # peaks: список пар (min, max) от -1 до 1, не меньше 3000 штук на всю запись
-    def load_waveform(self, track_id: str) -> None:
+    def load_waveform(self, track_id: str, start_sec: float = 0.0) -> None:
         _abstract()
+
+    def prioritize_waveform(self, track_id: str, start_sec: float) -> None:
+        pass
+
+    def cache_stats(self) -> tuple[int, int, int]:
+        return 0, 0, 0
+
+    def clear_waveform_cache(self) -> None:
+        pass
+
+    def start_precache(self, tracks: list | None = None) -> None:
+        pass
+
+    def stop_precache(self) -> None:
+        pass
+
+    def is_precaching(self) -> bool:
+        return False
 
     # папка исходного файла, имя Название_redacted.ext
     def suggest_save_path(self, track_id: str, fragment_only: bool = False) -> str:
